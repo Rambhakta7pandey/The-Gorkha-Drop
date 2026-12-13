@@ -1,0 +1,6 @@
+{
+  "name": "Gorkha Drop: Nepal Route Royale",
+  "description": "Real-time 3D tactical battle royale & tournament shooter set along authentic Nepal routes powered by Google Maps and multiplayer WebSockets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

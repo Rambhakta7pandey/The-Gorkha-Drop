@@ -1,0 +1,235 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'wins', 'kills', 'matchesPlayed', 'trophies', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'photoUrl', 'wins', 'kills', 'matchesPlayed', 'trophies', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 512))
+        && data.wins is number && data.wins >= 0 && data.wins <= 1000000
+        && data.kills is number && data.kills >= 0 && data.kills <= 10000000
+        && data.matchesPlayed is number && data.matchesPlayed >= 0 && data.matchesPlayed <= 1000000
+        && data.trophies is number && data.trophies >= 0 && data.trophies <= 100000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCombatRoom(data) {
+      return data.keys().hasAll(['code', 'hostUid', 'hostName', 'mode', 'routeId', 'routeName', 'maxPlayers', 'playerUids', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'hostUid', 'hostName', 'mode', 'routeId', 'routeName', 'maxPlayers', 'playerUids', 'status', 'winnerUid', 'winnerName', 'tournamentId', 'matchIndex', 'createdAt', 'updatedAt'])
+        && data.code is string && data.code.size() >= 4 && data.code.size() <= 12 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80
+        && data.mode in ['duel_1v1', 'multiplayer_ffa', 'tournament_match']
+        && isValidId(data.routeId) && data.routeId.size() <= 64
+        && data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 120
+        && data.maxPlayers is number && data.maxPlayers >= 2 && data.maxPlayers <= 8
+        && data.playerUids is list && data.playerUids.size() >= 1 && data.playerUids.size() <= 8
+        && data.playerUids[0] is string && data.playerUids[0].size() <= 128
+        && data.status in ['waiting', 'active', 'completed']
+        && (!('winnerUid' in data) || (data.winnerUid is string && data.winnerUid.size() <= 128))
+        && (!('winnerName' in data) || (data.winnerName is string && data.winnerName.size() <= 80))
+        && (!('tournamentId' in data) || (data.tournamentId is string && data.tournamentId.size() <= 128))
+        && (!('matchIndex' in data) || (data.matchIndex is number && data.matchIndex >= 0 && data.matchIndex <= 15))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTournament(data) {
+      return data.keys().hasAll(['title', 'hostUid', 'hostName', 'routeId', 'routeName', 'maxPlayers', 'participantUids', 'participants', 'matches', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'hostUid', 'hostName', 'routeId', 'routeName', 'maxPlayers', 'participantUids', 'participants', 'matches', 'status', 'championUid', 'championName', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && isValidId(data.hostUid)
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 80
+        && isValidId(data.routeId) && data.routeId.size() <= 64
+        && data.routeName is string && data.routeName.size() >= 1 && data.routeName.size() <= 120
+        && data.maxPlayers in [4, 8]
+        && data.participantUids is list && data.participantUids.size() >= 1 && data.participantUids.size() <= 8
+        && data.participantUids[0] is string && data.participantUids[0].size() <= 128
+        && data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 8
+        && data.participants[0] is map
+        && data.matches is list && data.matches.size() <= 7
+        && data.status in ['registration', 'in_progress', 'completed']
+        && (!('championUid' in data) || (data.championUid is string && data.championUid.size() <= 128))
+        && (!('championName' in data) || (data.championName is string && data.championName.size() <= 80))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Public Leaderboard Profiles (No PII)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && request.query.limit <= 50;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'wins', 'kills', 'matchesPlayed', 'trophies', 'updatedAt']);
+      allow delete: if false;
+
+      // Private PII subcollection (Strictly owner-only)
+      match /private/{docId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(docId) && request.auth.uid == userId;
+        allow list: if false;
+        allow create, update: if isVerified()
+          && isValidId(userId)
+          && isValidId(docId)
+          && docId == 'account'
+          && request.auth.uid == userId
+          && isValidUserPrivate(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+    }
+
+    // Multiplayer Rooms
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidId(roomId);
+      allow list: if isSignedIn() && request.query.limit <= 50 && (
+        resource.data.status in ['waiting', 'active']
+        || request.auth.uid in resource.data.playerUids
+      );
+      allow create: if isVerified()
+        && isValidId(roomId)
+        && isValidCombatRoom(incoming())
+        && incoming().hostUid == request.auth.uid
+        && request.auth.uid in incoming().playerUids
+        && incoming().status == 'waiting'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(roomId)
+        && isValidCombatRoom(incoming())
+        && existing().status != 'completed'
+        && incoming().hostUid == existing().hostUid
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Player joins a waiting room without dropping existing players
+          (
+            existing().status == 'waiting'
+            && existing().playerUids.size() < existing().maxPlayers
+            && !(request.auth.uid in existing().playerUids)
+            && request.auth.uid in incoming().playerUids
+            && incoming().playerUids.hasAll(existing().playerUids)
+            && incoming().playerUids.size() == existing().playerUids.size() + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['playerUids', 'status', 'updatedAt'])
+          )
+          ||
+          // Action 2: Participant transitions room to active or records match result
+          (
+            request.auth.uid in existing().playerUids
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerUid', 'winnerName', 'playerUids', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(roomId)
+        && existing().hostUid == request.auth.uid
+        && existing().status == 'waiting';
+    }
+
+    // Knockout Tournaments
+    match /tournaments/{tournamentId} {
+      allow get: if isSignedIn() && isValidId(tournamentId);
+      allow list: if isSignedIn() && request.query.limit <= 50;
+      allow create: if isVerified()
+        && isValidId(tournamentId)
+        && isValidTournament(incoming())
+        && incoming().hostUid == request.auth.uid
+        && request.auth.uid in incoming().participantUids
+        && incoming().status == 'registration'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(tournamentId)
+        && isValidTournament(incoming())
+        && existing().status != 'completed'
+        && incoming().hostUid == existing().hostUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Player registers for open tournament without dropping existing participants
+          (
+            existing().status == 'registration'
+            && existing().participantUids.size() < existing().maxPlayers
+            && !(request.auth.uid in existing().participantUids)
+            && request.auth.uid in incoming().participantUids
+            && incoming().participantUids.hasAll(existing().participantUids)
+            && incoming().participantUids.size() == existing().participantUids.size() + 1
+            && incoming().participants.size() == existing().participants.size() + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['participantUids', 'participants', 'updatedAt'])
+          )
+          ||
+          // Action 2: Host starts tournament and generates bracket
+          (
+            existing().hostUid == request.auth.uid
+            && existing().status == 'registration'
+            && incoming().status == 'in_progress'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'matches', 'updatedAt'])
+          )
+          ||
+          // Action 3: Participant advances match / completes tournament
+          (
+            existing().status == 'in_progress'
+            && request.auth.uid in existing().participantUids
+            && incoming().diff(existing()).affectedKeys().hasOnly(['matches', 'status', 'championUid', 'championName', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(tournamentId)
+        && existing().hostUid == request.auth.uid
+        && existing().status == 'registration';
+    }
+  }
+}
